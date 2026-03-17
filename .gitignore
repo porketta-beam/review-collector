@@ -1,0 +1,5 @@
+data/
+ui_dump.xml
+ui_test.xml
+__pycache__/
+*.pyc
