@@ -14,7 +14,7 @@ from xml.etree import ElementTree as ET
 
 import os
 ADB = os.path.join("C:", os.sep, "platform-tools", "adb.exe")
-OUTPUT_DIR = os.path.join("C:", os.sep, "Users", "JS", "DEV", "review-collector", "data")
+OUTPUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 
 
 def adb_cmd(args: list[str]) -> str:
