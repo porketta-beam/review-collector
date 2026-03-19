@@ -1,38 +1,63 @@
-"""쿠팡이츠 리뷰 수집 스크립트
+"""쿠팡이츠 리뷰 수집 스크립트 - 다중 기기 지원
 사전 조건:
 1. 폰에서 쿠팡이츠 앱 → 매장 → 리뷰 탭까지 이동한 상태
-2. Appium 서버 실행 중 (appium --port 4723)
-3. USB 디버깅 연결됨
+2. USB 디버깅 연결됨
 """
 import subprocess
 import json
 import csv
 import re
 import time
+import os
+import threading
 from datetime import datetime, timedelta
 from xml.etree import ElementTree as ET
 
-import os
 ADB = os.path.join("C:", os.sep, "platform-tools", "adb.exe")
 OUTPUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 
 
-def adb_cmd(args: list[str]) -> str:
-    result = subprocess.run([ADB] + args, capture_output=True, text=True)
+def get_devices():
+    """연결된 기기 목록 반환 [(시리얼, 상태), ...]"""
+    result = subprocess.run([ADB, "devices"], capture_output=True, text=True)
+    devices = []
+    for line in result.stdout.strip().splitlines()[1:]:
+        if line.strip():
+            parts = line.split()
+            devices.append((parts[0], parts[1] if len(parts) > 1 else "unknown"))
+    return devices
+
+
+def get_device_model(serial):
+    """기기 모델명 조회"""
+    result = subprocess.run(
+        [ADB, "-s", serial, "shell", "getprop", "ro.product.model"],
+        capture_output=True, text=True
+    )
+    return result.stdout.strip() or "알 수 없음"
+
+
+def adb_cmd(args: list[str], serial: str = None) -> str:
+    cmd = [ADB]
+    if serial:
+        cmd += ["-s", serial]
+    cmd += args
+    result = subprocess.run(cmd, capture_output=True, text=True)
     return result.stdout + result.stderr
 
 
-def dump_ui() -> ET.Element:
+def dump_ui(serial: str = None) -> ET.Element:
     """현재 화면의 UI XML을 덤프하고 파싱"""
-    adb_cmd(["shell", "uiautomator", "dump", "/sdcard/ui.xml"])
-    adb_cmd(["pull", "/sdcard/ui.xml", "ui_dump.xml"])
-    tree = ET.parse("ui_dump.xml")
+    dump_file = f"ui_dump_{serial}.xml" if serial else "ui_dump.xml"
+    adb_cmd(["shell", "uiautomator", "dump", "/sdcard/ui.xml"], serial)
+    adb_cmd(["pull", "/sdcard/ui.xml", dump_file], serial)
+    tree = ET.parse(dump_file)
     return tree.getroot()
 
 
-def scroll_down():
+def scroll_down(serial: str = None):
     """화면을 아래로 스크롤"""
-    adb_cmd(["shell", "input", "swipe", "500", "1800", "500", "600", "500"])
+    adb_cmd(["shell", "input", "swipe", "500", "1800", "500", "600", "500"], serial)
     time.sleep(2)
 
 
@@ -158,37 +183,30 @@ def save_to_csv(reviews: list[dict], filepath: str):
     print(f"CSV 저장 완료: {filepath} ({len(reviews)}건)")
 
 
-def main():
-    import os
-    os.makedirs(OUTPUT_DIR, exist_ok=True)
+def collect_reviews(serial: str = None, label: str = ""):
+    """한 기기에서 리뷰 수집 실행"""
+    tag = f"[{label}] " if label else ""
 
-    print("=" * 50)
-    print("쿠팡이츠 리뷰 수집기")
-    print("=" * 50)
-    print("폰에서 쿠팡이츠 리뷰 탭이 열려있어야 합니다.")
-    print()
-
-    # 매장명 확인
-    root = dump_ui()
+    print(f"{tag}매장명 확인 중...")
+    root = dump_ui(serial)
     store_name = get_store_name(root)
-    print(f"매장명: {store_name}")
+    print(f"{tag}매장명: {store_name}")
 
     all_reviews = []
     seen_keys = set()
     no_new_count = 0
-    max_no_new = 5  # 5번 연속 새 리뷰 없으면 종료
+    max_no_new = 5
     collected_at = datetime.now().strftime("%Y-%m-%d %H:%M")
 
-    print(f"\n수집 시작... (새 리뷰가 {max_no_new}번 연속 없으면 자동 종료)")
+    print(f"{tag}수집 시작... (새 리뷰가 {max_no_new}번 연속 없으면 자동 종료)")
     print("-" * 50)
 
     while True:
-        root = dump_ui()
+        root = dump_ui(serial)
         new_reviews = extract_reviews_from_xml(root)
 
         added = 0
         for review in new_reviews:
-            # 중복 체크: 리뷰 내용 + 작성자로 고유키 생성
             key = f"{review.get('reviewer', '')}_{review.get('content', '')[:30]}"
             if key not in seen_keys:
                 seen_keys.add(key)
@@ -199,20 +217,18 @@ def main():
 
         if added > 0:
             no_new_count = 0
-            print(f"  +{added} 리뷰 수집 (총 {len(all_reviews)}건)")
+            print(f"{tag}  +{added} 리뷰 수집 (총 {len(all_reviews)}건)")
         else:
             no_new_count += 1
-            print(f"  새 리뷰 없음 ({no_new_count}/{max_no_new})")
+            print(f"{tag}  새 리뷰 없음 ({no_new_count}/{max_no_new})")
 
         if no_new_count >= max_no_new:
-            print(f"\n{max_no_new}번 연속 새 리뷰 없음 → 수집 종료")
+            print(f"{tag}{max_no_new}번 연속 새 리뷰 없음 → 수집 종료")
             break
 
-        # 스크롤
-        scroll_down()
+        scroll_down(serial)
 
-    print("=" * 50)
-    print(f"총 {len(all_reviews)}건 수집 완료")
+    print(f"{tag}총 {len(all_reviews)}건 수집 완료")
 
     if all_reviews:
         safe_name = re.sub(r'[^\w가-힣]', '_', store_name)
@@ -224,7 +240,67 @@ def main():
         save_to_json(all_reviews, json_path)
         save_to_csv(all_reviews, csv_path)
     else:
-        print("수집된 리뷰가 없습니다.")
+        print(f"{tag}수집된 리뷰가 없습니다.")
+
+
+def main():
+    os.makedirs(OUTPUT_DIR, exist_ok=True)
+
+    print("=" * 50)
+    print("쿠팡이츠 리뷰 수집기")
+    print("=" * 50)
+    print("폰에서 쿠팡이츠 리뷰 탭이 열려있어야 합니다.")
+    print()
+
+    devices = get_devices()
+
+    if not devices:
+        print("연결된 기기가 없습니다.")
+        print("USB 연결 + USB 디버깅 활성화를 확인하세요.")
+        return
+
+    print(f"연결된 기기: {len(devices)}대\n")
+    for i, (serial, status) in enumerate(devices):
+        model = get_device_model(serial)
+        print(f"  [{i + 1}] {serial}  ({model})  - {status}")
+    print()
+
+    # 1대면 바로 실행
+    if len(devices) == 1:
+        serial, _ = devices[0]
+        collect_reviews(serial)
+        return
+
+    # 2대 이상이면 선택
+    print("실행할 기기를 선택하세요:")
+    print(f"  번호 입력 (예: 1)    → 해당 기기만 수집")
+    print(f"  a 입력               → 전체 동시 수집")
+    choice = input("\n선택: ").strip().lower()
+
+    if choice == "a":
+        threads = []
+        for serial, _ in devices:
+            model = get_device_model(serial)
+            t = threading.Thread(
+                target=collect_reviews,
+                args=(serial, model),
+            )
+            threads.append(t)
+            t.start()
+        for t in threads:
+            t.join()
+        print("\n" + "=" * 50)
+        print("전체 수집 완료")
+    else:
+        try:
+            idx = int(choice) - 1
+            if 0 <= idx < len(devices):
+                serial, _ = devices[idx]
+                collect_reviews(serial)
+            else:
+                print("잘못된 번호입니다.")
+        except ValueError:
+            print("잘못된 입력입니다.")
 
 
 if __name__ == "__main__":
